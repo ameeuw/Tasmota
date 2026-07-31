@@ -343,222 +343,48 @@ void WcMotionLog(){
 }
 
 
-typedef struct {
-        uint16_t width;
-        uint16_t height;
-        uint16_t data_offset;
-        const uint8_t *input;
-        struct PICSTORE *poutput;
-} wc_rgb_jpg_decoder;
+// NOTE: this file originally decoded JPEGs itself via the old esp32-camera
+// callback API (esp_jpg_decode/jpg_scale_t + per-macroblock write callbacks).
+// That API no longer exists in the currently pinned espressif/esp32-camera
+// version (see conversions/include/img_converters.h) -- it was replaced by
+// the simpler one-shot fmt2rgb888()/jpg2rgb565() helpers used below. Those
+// helpers don't support scaling, which is fine here since every caller in
+// this file passes scale == 0.
 
-/*********************************************************************************************/
-/* Lets go a little faster by using bgr, since we don't care about byte order                */
-// from to_bmp.c - unfortunately thier version is static
-unsigned int wc_jpg_read(void * arg, size_t index, uint8_t *buf, size_t len)
-{
-    wc_rgb_jpg_decoder * jpeg = (wc_rgb_jpg_decoder *)arg;
-    if(buf) {
-        memcpy(buf, jpeg->input + index, len);
-    }
-    return len;
-}
-
-
-// output buffer and image width
-// this is to write macroblocks to the output.
-// x,y,w,h are the jpeg numbers
-// we ASSUME that the data presented to us is RGB888 - even for decode of a mono jpeg?
-static bool _mono_write(void * arg, uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t *data)
-{
-    wc_rgb_jpg_decoder * jpeg = (wc_rgb_jpg_decoder *)arg;
-    // called with null to start and end write.
-    if(!data){
-        if(x == 0 && y == 0){
-            //write start
-            jpeg->width = w;
-            jpeg->height = h;
-            if (jpeg->poutput){
-              pic_alloc(jpeg->poutput, jpeg->width, jpeg->height, 0, PIXFORMAT_GRAYSCALE, 1);
-            }
-        } else {
-            //write end
-        }
-        if (!jpeg->poutput || !jpeg->poutput->buff)
-          return false;
-        return true;
-    }
-    if (!jpeg->poutput || !jpeg->poutput->buff)
-      return false;
-    uint8_t *out = jpeg->poutput->buff + jpeg->data_offset;
-    uint8_t *o = out;
-    size_t djw = jpeg->width; // ouptut stride
-    size_t dl = x; // offset into output image data for x
-
-    // first pixel in destination
-    o = out+(y*djw)+dl;
-    // data already points to first pixel in source
-    // and the start of the next line follows the end of the previous,
-    // so no need to take into account stride
-
-    // loop over each pixel, get a grey value, and put it in the output
-    for(int iy = 0; iy < h; iy++) {
-      uint8_t *op = o;
-      for(int ix = 0; ix < w; ix++) {
-        int32_t gray = (*(data++) + *(data++) + *(data++)) / 3;
-        *(op++) = gray;
-      }
-      o += djw; // output stride
-    }
-    return true;
-}
-
-#ifdef WC_USE_RGB_DECODE      
-//output buffer and image width
-// from to_bmp.c - unfortunately thier version is static
-static bool wc_rgb_write(void * arg, uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t *data)
-{
-    wc_rgb_jpg_decoder * jpeg = (wc_rgb_jpg_decoder *)arg;
-    if(!data){
-        if(x == 0 && y == 0){
-            //write start
-            jpeg->width = w;
-            jpeg->height = h;
-            if (jpeg->poutput){
-              pic_alloc(jpeg->poutput, jpeg->width, jpeg->height, 0, PIXFORMAT_RGB888, 1);
-            }
-        } else {
-            //write end
-        }
-        if (!jpeg->poutput || !jpeg->poutput->buff)
-          return false;
-        return true;
-    }
-    if (!jpeg->poutput || !jpeg->poutput->buff)
-      return false;
-
-    size_t jw = jpeg->width*3;
-    size_t t = y * jw;
-    size_t b = t + (h * jw);
-    size_t l = x * 3;
-    uint8_t *out = jpeg->poutput->buff + jpeg->data_offset;
-    uint8_t *o = out;
-    size_t iy, ix;
-
-    w = w * 3;
-
-    for(iy=t; iy<b; iy+=jw) {
-        o = out+iy+l;
-        for(ix=0; ix<w; ix+= 3) {
-            o[ix] = data[ix+2];
-            o[ix+1] = data[ix+1];
-            o[ix+2] = data[ix];
-        }
-        data+=w;
-    }
-    return true;
-}
-
-static bool wc_rgb565_write(void * arg, uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t *data)
-{
-    wc_rgb_jpg_decoder * jpeg = (wc_rgb_jpg_decoder *)arg;
-    if(!data){
-        if(x == 0 && y == 0){
-            //write start
-            jpeg->width = w;
-            jpeg->height = h;
-            if (jpeg->poutput){
-              pic_alloc(jpeg->poutput, jpeg->width, jpeg->height, 0, PIXFORMAT_RGB565, 1);
-            }
-        } else {
-            //write end
-        }
-        if (!jpeg->poutput || !jpeg->poutput->buff)
-          return false;
-        return true;
-    }
-    if (!jpeg->poutput || !jpeg->poutput->buff)
-      return false;
-
-    // ###### TODO #####
-    // I find this code highly suspect - copied from esp camdriver
-    // seems they copied the RGB888 and adapted?
-    size_t jw = jpeg->width*3;
-    size_t jw2 = jpeg->width*2;
-    size_t t = y * jw;
-    size_t t2 = y * jw2;
-    size_t b = t + (h * jw);
-    size_t l = x * 2;
-    uint8_t *out = jpeg->poutput->buff + jpeg->data_offset;
-    uint8_t *o = out;
-    size_t iy, iy2, ix, ix2;
-
-    w = w * 3;
-
-    for(iy=t, iy2=t2; iy<b; iy+=jw, iy2+=jw2) {
-        o = out+iy2+l;
-        for(ix2=ix=0; ix<w; ix+= 3, ix2 +=2) {
-            uint16_t r = data[ix];
-            uint16_t g = data[ix+1];
-            uint16_t b = data[ix+2];
-            uint16_t c = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
-            o[ix2+1] = c>>8;
-            o[ix2] = c&0xff;
-        }
-        data+=w;
-    }
-    return true;
-}
-#endif
-
-// converts to a monochrome pixel array - quite fast
+// converts to a monochrome pixel array by decoding to RGB888 (via
+// fmt2rgb888) into a scratch PSRAM buffer, then averaging channels down
 bool wc_jpg2mono(const uint8_t *src, size_t src_len, struct PICSTORE * out, int scale)
 {
-    wc_rgb_jpg_decoder jpeg;
-    jpeg.width = 0;
-    jpeg.height = 0;
-    jpeg.input = src;
-    jpeg.poutput = out;
-    jpeg.data_offset = 0;
-
-    if(esp_jpg_decode(src_len, (jpg_scale_t)scale, wc_jpg_read, _mono_write, (void*)&jpeg) != ESP_OK){
-        return false;
+    if (scale != 0) return false;
+    if (!out || !out->buff || !out->width || !out->height) return false;
+    size_t pixels = (size_t)out->width * out->height;
+    uint8_t *rgb_buf = (uint8_t *)heap_caps_malloc(pixels * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!rgb_buf) return false;
+    bool ok = fmt2rgb888(src, src_len, PIXFORMAT_JPEG, rgb_buf);
+    if (ok) {
+        for (size_t i = 0; i < pixels; i++) {
+            out->buff[i] = (rgb_buf[i*3] + rgb_buf[i*3+1] + rgb_buf[i*3+2]) / 3;
+        }
     }
-    return true;
+    free(rgb_buf);
+    return ok;
 }
 
 
-#ifdef WC_USE_RGB_DECODE      
+#ifdef WC_USE_RGB_DECODE
 // converts to a 3x8 bit pixel array
-// from to_bmp.c - unfortunately thier version is static
 bool wc_jpg2rgb888(const uint8_t *src, size_t src_len, struct PICSTORE * out, int scale)
 {
-    wc_rgb_jpg_decoder jpeg;
-    jpeg.width = 0;
-    jpeg.height = 0;
-    jpeg.input = src;
-    jpeg.poutput = out;
-    jpeg.data_offset = 0;
-
-    if(esp_jpg_decode(src_len, (jpg_scale_t) scale, wc_jpg_read, wc_rgb_write, (void*)&jpeg) != ESP_OK){
-        return false;
-    }
-    return true;
+    if (scale != 0) return false;
+    if (!out || !out->buff) return false;
+    return fmt2rgb888(src, src_len, PIXFORMAT_JPEG, out->buff);
 }
 
 
 bool wc_jpg2rgb565(const uint8_t *src, size_t src_len, struct PICSTORE * out, int scale)
 {
-    wc_rgb_jpg_decoder jpeg;
-    jpeg.width = 0;
-    jpeg.height = 0;
-    jpeg.input = src;
-    jpeg.poutput = out;
-    jpeg.data_offset = 0;
-
-    if(esp_jpg_decode(src_len, (jpg_scale_t) scale, wc_jpg_read, wc_rgb565_write, (void*)&jpeg) != ESP_OK){
-        return false;
-    }
-    return true;
+    if (!out || !out->buff) return false;
+    return jpg2rgb565(src, src_len, out->buff, (esp_jpeg_image_scale_t)scale);
 }
 #endif
 
