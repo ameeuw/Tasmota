@@ -183,6 +183,10 @@ static TfLiteStatus Prepare(TfLiteContext* context, TfLiteNode* node) {
       CalculateSoftmaxParams(context, input, output, params, &data->op_data);
 
 #if ESP_NN
+  // NodeData comes from AllocatePersistentBuffer, which is not zeroed, and
+  // the ANSI ESP-NN variant never requests a scratch buffer: mark it unused
+  // so Eval does not call GetScratchBuffer() with a leftover index.
+  data->buffer_idx = -1;
   if (output->type == kTfLiteInt8 && input->type == kTfLiteInt8) {
     const int32_t input_width = input->dims->data[1];
     const int32_t input_height = input->dims->data[2];
