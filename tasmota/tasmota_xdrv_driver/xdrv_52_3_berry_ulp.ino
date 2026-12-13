@@ -68,14 +68,30 @@ extern "C" {
 #endif //CONFIG_ULP_COPROC_TYPE_LP_CORE
   }
 
+  // Number of 32-bit words of RTC/LP memory reachable through `ULP.get_mem/set_mem`
+  // LP core: only the memory reserved for the ULP program; the rest of LP RAM holds HP-side RTC data (RTC_DATA_ATTR)
+#ifdef CONFIG_ULP_COPROC_TYPE_LP_CORE
+  static const int32_t be_ULP_mem_words = CONFIG_ULP_COPROC_RESERVE_MEM / 4;
+#else
+  static const int32_t be_ULP_mem_words = (SOC_RTC_DATA_HIGH - SOC_RTC_DATA_LOW) / 4;
+#endif
+
+  static void be_ULP_check_mem(struct bvm *vm, int32_t pos) {
+    if ((pos < 0) || (pos >= be_ULP_mem_words)) {
+      be_raisef(vm, "index_error", "ULP: memory index %i out of range 0..%i", pos, be_ULP_mem_words - 1);
+    }
+  }
+
   // `ULP.set_mem(position:int, value:int) -> value:int`
-  int32_t be_ULP_set_mem(int32_t pos, int32_t value) {
+  int32_t be_ULP_set_mem(struct bvm *vm, int32_t pos, int32_t value) {
+    be_ULP_check_mem(vm, pos);
     RTC_SLOW_MEM[pos]=value;
     return value;
   }
 
   // `ULP.get_mem(position:int) -> int`
-  int32_t be_ULP_get_mem(int32_t pos) {
+  int32_t be_ULP_get_mem(struct bvm *vm, int32_t pos) {
+    be_ULP_check_mem(vm, pos);
 #if defined(CONFIG_IDF_TARGET_ESP32)
     return RTC_SLOW_MEM[pos] & 0xFFFF;  // only low 16 bits are used
 #else
@@ -96,63 +112,75 @@ extern "C" {
   }
 
   // Berry: `ULP.uart_init(rx_gpio:int, tx_gpio:int, speed:int [, config:int]) -> nil`
-  void be_ULP_uart_init(struct bvm *vm);
-  void be_ULP_uart_init(struct bvm *vm) {
+  // Raises `ulp_uart_init_error` on invalid arguments or if the LP UART driver rejects the configuration
+  // (never aborts: an abort here from autoexec.be would be a boot loop)
+  // Arguments come as C parameters from the ctype mapping ("@iii[i]"): be_call_c_func() sets be_top() to 0
+  // before calling, so they can't be read from the Berry stack here. A missing config arrives as 0 -> 8N1.
+  void be_ULP_uart_init(struct bvm *vm, int32_t rx, int32_t tx, int32_t speed, int32_t mode) {
 #ifdef CONFIG_ULP_COPROC_TYPE_LP_CORE
+    if (0 == mode) { mode = SERIAL_8N1; }
 
-    int32_t argc = be_top(vm); // Get the number of arguments
-    if (argc >= 3 && be_isint(vm, 1) && be_isint(vm, 2) && be_isint(vm, 3)) {
-      int32_t rx = be_toint(vm, 1);
-      if ((rx >= 0) && !GPIO_IS_VALID_GPIO(rx)) { return; }
-      int32_t tx = be_toint(vm, 2);
-      if ((tx >= 0) && !GPIO_IS_VALID_OUTPUT_GPIO(tx)) { return; }
-
-      int32_t speed = be_toint(vm, 3);
-
-      int32_t mode = SERIAL_8N1;
-      if (argc >= 4 && be_isint(vm, 4)) {
-        mode = be_toint(vm, 4);
-      }
-
-      // #define UART_NB_BIT_5         0B00000000
-      // #define UART_NB_BIT_6         0B00000100
-      // #define UART_NB_BIT_7         0B00001000
-      // #define UART_NB_BIT_8         0B00001100
-      uint32_t data_bits = (mode & 0xc) >> 2;
-      // STOP BITS
-      uint32_t stop_bits = (mode & 0x30) >> 4;
-      // #define UART_PARITY_NONE      0B00000000
-      // #define UART_PARITY_EVEN      0B00000010
-      // #define UART_PARITY_ODD       0B00000011
-      uint32_t parity = mode & 0x3;
-
-      AddLog(LOG_LEVEL_DEBUG, PSTR("ULP: LP_CORE UART init: rx: %d, tx: %d, speed: %d, mode: %d"), rx, tx, speed, mode);
-
-      lp_core_uart_cfg_t cfg = {
-          .uart_pin_cfg = {
-              .tx_io_num = gpio_num_t(tx),
-              .rx_io_num = gpio_num_t(rx),
-              .rts_io_num = LP_UART_DEFAULT_RTS_GPIO_NUM,
-              .cts_io_num = LP_UART_DEFAULT_CTS_GPIO_NUM
-          },
-          .uart_proto_cfg = {
-              .baud_rate = speed,
-              .data_bits = uart_word_length_t(data_bits),
-              .parity = uart_parity_t(parity),
-              .stop_bits = uart_stop_bits_t(stop_bits),
-              .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-              .rx_flow_ctrl_thresh = 0
-          },
-          .lp_uart_source_clk = LP_UART_SCLK_DEFAULT
-      };
-
-      ESP_ERROR_CHECK(lp_core_uart_init(&cfg));
-      AddLog(LOG_LEVEL_INFO, "ULP: LP_CORE UART initialized successfully");
+    // LP UART pins must be LP IOs (-1 = not used)
+    if ((rx >= 0) && !rtc_gpio_is_valid_gpio((gpio_num_t)rx)) {
+      be_raisef(vm, "ulp_uart_init_error", "ULP: rx GPIO%i is not an LP IO", rx);
     }
+    if ((tx >= 0) && !rtc_gpio_is_valid_gpio((gpio_num_t)tx)) {
+      be_raisef(vm, "ulp_uart_init_error", "ULP: tx GPIO%i is not an LP IO", tx);
+    }
+#if !SOC_LP_GPIO_MATRIX_SUPPORTED
+    // no LP GPIO matrix (e.g. ESP32-C6): LP UART uses fixed IOMUX pins only
+    if (((rx >= 0) && (rx != LP_UART_DEFAULT_RX_GPIO_NUM)) || ((tx >= 0) && (tx != LP_UART_DEFAULT_TX_GPIO_NUM))) {
+      be_raisef(vm, "ulp_uart_init_error", "ULP: LP UART pins are fixed on this chip: rx GPIO%i, tx GPIO%i",
+                LP_UART_DEFAULT_RX_GPIO_NUM, LP_UART_DEFAULT_TX_GPIO_NUM);
+    }
+#endif
+    if (speed <= 0) {
+      be_raisef(vm, "ulp_uart_init_error", "ULP: invalid speed %i", speed);
+    }
+
+    // #define UART_NB_BIT_5         0B00000000
+    // #define UART_NB_BIT_6         0B00000100
+    // #define UART_NB_BIT_7         0B00001000
+    // #define UART_NB_BIT_8         0B00001100
+    uint32_t data_bits = (mode & 0xc) >> 2;
+    // STOP BITS: 1 = 1 bit, 2 = 1.5 bits, 3 = 2 bits
+    uint32_t stop_bits = (mode & 0x30) >> 4;
+    // #define UART_PARITY_NONE      0B00000000
+    // #define UART_PARITY_EVEN      0B00000010
+    // #define UART_PARITY_ODD       0B00000011
+    uint32_t parity = mode & 0x3;
+    if ((stop_bits == 0) || (parity == 1)) {
+      be_raisef(vm, "ulp_uart_init_error", "ULP: invalid serial config 0x%08X", mode);
+    }
+
+    AddLog(LOG_LEVEL_DEBUG, PSTR("ULP: LP_CORE UART init: rx: %d, tx: %d, speed: %d, mode: %d"), rx, tx, speed, mode);
+
+    lp_core_uart_cfg_t cfg = {
+        .uart_pin_cfg = {
+            .tx_io_num = gpio_num_t(tx),
+            .rx_io_num = gpio_num_t(rx),
+            .rts_io_num = GPIO_NUM_NC,    // no flow control: don't claim the default RTS/CTS pins
+            .cts_io_num = GPIO_NUM_NC
+        },
+        .uart_proto_cfg = {
+            .baud_rate = speed,
+            .data_bits = uart_word_length_t(data_bits),
+            .parity = uart_parity_t(parity),
+            .stop_bits = uart_stop_bits_t(stop_bits),
+            .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+            .rx_flow_ctrl_thresh = 0
+        },
+        .lp_uart_source_clk = LP_UART_SCLK_DEFAULT
+    };
+
+    esp_err_t err = lp_core_uart_init(&cfg);
+    if (err != ESP_OK) {
+      be_raisef(vm, "ulp_uart_init_error", "ULP: LP UART init failed: %s", esp_err_to_name(err));
+    }
+    AddLog(LOG_LEVEL_INFO, "ULP: LP_CORE UART initialized successfully");
 #else
     be_raisef(vm, "ulp_uart_init_error", "ULP: UART init not supported for non LP_CORE");
 #endif //CONFIG_ULP_COPROC_TYPE_LP_CORE
-
   }
 
 

@@ -14,16 +14,16 @@ BE_FUNC_CTYPE_DECLARE(be_ULP_run, "", "[i]");
 extern void be_ULP_wake_up_period(int32_t period_index, int32_t period_us);
 BE_FUNC_CTYPE_DECLARE(be_ULP_wake_up_period, "", "ii");
 
-extern int32_t be_ULP_set_mem(int32_t pos, int32_t value);
-BE_FUNC_CTYPE_DECLARE(be_ULP_set_mem, "i", "ii");
+extern int32_t be_ULP_set_mem(struct bvm *vm, int32_t pos, int32_t value);
+BE_FUNC_CTYPE_DECLARE(be_ULP_set_mem, "i", "@ii");   // raises index_error if out of range
 
-extern int32_t be_ULP_get_mem(int32_t pos);
-BE_FUNC_CTYPE_DECLARE(be_ULP_get_mem, "i", "i");
+extern int32_t be_ULP_get_mem(struct bvm *vm, int32_t pos);
+BE_FUNC_CTYPE_DECLARE(be_ULP_get_mem, "i", "@i");    // raises index_error if out of range
 
 extern int32_t be_ULP_gpio_init(int32_t pin, int32_t mode);
 BE_FUNC_CTYPE_DECLARE(be_ULP_gpio_init, "i", "ii");
 
-extern void be_ULP_uart_init(bvm *vm);
+extern void be_ULP_uart_init(bvm *vm, int32_t rx, int32_t tx, int32_t speed, int32_t mode);
 BE_FUNC_CTYPE_DECLARE(be_ULP_uart_init, "", "@iii[i]");   // pass: 1/ vm, 2/ int rx, 3/ int tx, 4/ int speed [, 5/ int mode]
 
 extern int32_t be_ULP_adc_config(struct bvm *vm, int32_t channel, int32_t attenuation, int32_t width);
