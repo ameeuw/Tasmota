@@ -71,7 +71,7 @@ extern "C" {
       be_return_nil(vm);
     }
     
-    int result = WcSetup(WcBerry.mode);
+    int result = WcSetup((int32_t)WcBerry.mode);
     if (result > 0) {
       camera_fb_t *wc_fb = esp_camera_fb_get();
       if(wc_fb){
