@@ -535,18 +535,20 @@ void CmndLoraConfig(void) {
         }
 #endif  // USE_LORAWAN_BRIDGE
       }
-      Lora->Config(true);
+      LoraRadioLock(true);
+      Lora->Config(true);                                     // Also puts the radio back into receive mode
+      LoraRadioUnlock();
     }
     else {
       JsonParser parser(XdrvMailbox.data);
       JsonParserObject root = parser.getRootObject();
       if (root) { 
         LoraJson2Settings(root);
-        Lora->Config(true);
+        LoraRadioLock(true);
+        Lora->Config(true);                                   // Also puts the radio back into receive mode
+        LoraRadioUnlock();
       }
     }
-    uint8_t data[1] = { 0 };
-    LoraSend(data, 0, false);                                 // Fix init SX12xx after config change
   }
   ResponseCmnd();  // {"LoRaConfig":
   ResponseAppend_P(PSTR("{"));

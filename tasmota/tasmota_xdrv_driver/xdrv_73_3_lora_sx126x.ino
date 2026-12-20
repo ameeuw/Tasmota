@@ -145,6 +145,7 @@ bool LoraSx126xConfig(bool full) {
       LoRaRadio.explicitHeader();
     }
     LoRaRadio.invertIQ(false);
+    LoRaRadio.startReceive();              // RadioLib left the radio in standby: listen with the new settings
   }
   return true;
 }

@@ -115,6 +115,7 @@ bool LoraSx127xV2Config(bool full) {
       LoRaRadio7x.explicitHeader();
     }
     LoRaRadio7x.invertIQ(false);
+    LoRaRadio7x.startReceive();            // RadioLib left the radio in standby: listen with the new settings
   }
   return true;
 }
