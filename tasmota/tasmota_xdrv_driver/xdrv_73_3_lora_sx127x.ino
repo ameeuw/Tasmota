@@ -77,6 +77,9 @@ void LoraSx127xSleep(void) {
 }
 
 bool LoraSx127xConfig(bool full) {
+  if (full) {
+    LoRa.idle();                           // standby while the settings change
+  }
   LoRa.setFrequency(Lora->settings.frequency * 1000 * 1000);
   LoRa.setSignalBandwidth(Lora->settings.bandwidth * 1000);
   LoRa.setSpreadingFactor(Lora->settings.spreading_factor);
@@ -99,6 +102,7 @@ bool LoraSx127xConfig(bool full) {
     }
 */
     LoRa.disableInvertIQ();                  // normal mode
+    LoRa.receive();                        // back into receive mode with the new settings
   }
   return true;
 }
